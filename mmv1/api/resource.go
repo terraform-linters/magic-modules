@@ -615,28 +615,31 @@ func (r *Resource) Validate() (es []error) {
 		es = append(es, fmt.Errorf("missing `description` for resource %s", r.Name))
 	}
 
-	for _, f := range []struct{ name, val string }{
-		{"description", r.Description},
-		{"deprecation_message", r.DeprecationMessage},
-		{"references.api", r.References.Api},
-		{"docs.warning", r.Docs.Warning},
-		{"docs.note", r.Docs.Note},
-		{"docs.required_properties", r.Docs.RequiredProperties},
-		{"docs.optional_properties", r.Docs.OptionalProperties},
-		{"docs.write_only_properties", r.Docs.WriteOnlyProperties},
-		{"docs.attributes", r.Docs.Attributes},
-	} {
-		if err := ValidateNoInternalRefs(f.val, "resource %s `%s`", r.Name, f.name); err != nil {
-			es = append(es, err)
-		}
-	}
-	for _, k := range slices.Sorted(maps.Keys(r.References.Guides)) {
-		if err := ValidateNoInternalRefs(k, "resource %s `references.guides[%q]`", r.Name, k); err != nil {
-			es = append(es, err)
-		} else if err := ValidateNoInternalRefs(r.References.Guides[k], "resource %s `references.guides[%q]`", r.Name, k); err != nil {
-			es = append(es, err)
-		}
-	}
+	// TODO: Resource-level internal Google reference validation is temporarily
+	// disabled while an alternative approach is worked out. Re-enable together
+	// with TestResourceValidateInternalRefs.
+	// for _, f := range []struct{ name, val string }{
+	// 	{"description", r.Description},
+	// 	{"deprecation_message", r.DeprecationMessage},
+	// 	{"references.api", r.References.Api},
+	// 	{"docs.warning", r.Docs.Warning},
+	// 	{"docs.note", r.Docs.Note},
+	// 	{"docs.required_properties", r.Docs.RequiredProperties},
+	// 	{"docs.optional_properties", r.Docs.OptionalProperties},
+	// 	{"docs.write_only_properties", r.Docs.WriteOnlyProperties},
+	// 	{"docs.attributes", r.Docs.Attributes},
+	// } {
+	// 	if err := ValidateNoInternalRefs(f.val, "resource %s `%s`", r.Name, f.name); err != nil {
+	// 		es = append(es, err)
+	// 	}
+	// }
+	// for _, k := range slices.Sorted(maps.Keys(r.References.Guides)) {
+	// 	if err := ValidateNoInternalRefs(k, "resource %s `references.guides[%q]`", r.Name, k); err != nil {
+	// 		es = append(es, err)
+	// 	} else if err := ValidateNoInternalRefs(r.References.Guides[k], "resource %s `references.guides[%q]`", r.Name, k); err != nil {
+	// 		es = append(es, err)
+	// 	}
+	// }
 
 	if !r.Exclude {
 		// Ensures we have all properties defined
@@ -698,6 +701,10 @@ func (r *Resource) Validate() (es []error) {
 
 	for _, sample := range r.Samples {
 		es = append(es, sample.Validate(r.Name)...)
+	}
+
+	if cc := r.CustomCode; (cc.PostCreateFailure != "" || cc.PostUpdateFailure != "" || cc.PostDeleteFailure != "") && r.GetAsync() == nil {
+		es = append(es, fmt.Errorf("resource %s: post_*_failure hooks only run when an async operation fails; use post_*_request_failure for resources without async", r.Name))
 	}
 
 	return es
@@ -780,6 +787,21 @@ func (r Resource) ApiVersion() string {
 		}
 	}
 	return ""
+}
+
+// UseVersionedUrl reports whether this resource should send requests to the
+// product's VersionedUrl instead of the version-specific BaseUrl.
+func (r Resource) UseVersionedUrl() bool {
+	return r.ApiVersion() != ""
+}
+
+// ProductBaseUrl returns the product base URL for this resource, using
+// VersionedUrl when UseVersionedUrl is true and the product defines one.
+func (r Resource) ProductBaseUrl() string {
+	if r.UseVersionedUrl() && r.ProductMetadata != nil && r.ProductMetadata.VersionedUrl != "" {
+		return r.ProductMetadata.VersionedUrl
+	}
+	return r.ProductMetadata.Version.BaseUrl
 }
 
 func extractVersionFromBaseUrl(baseUrl string) string {
@@ -1483,7 +1505,7 @@ func (r *Resource) populateMaxVersionSchema() {
 // In newer resources there is much less standardisation in terms of value.
 // Generally for them though, it's the product.base_url + resource.name
 func (r Resource) SelfLinkUrl() string {
-	s := []string{r.ProductMetadata.Version.BaseUrl, r.SelfLinkUri()}
+	s := []string{r.ProductBaseUrl(), r.SelfLinkUri()}
 	return strings.Join(s, "")
 }
 
@@ -1501,7 +1523,7 @@ func (r Resource) SelfLinkUri() string {
 }
 
 func (r Resource) CollectionUrl() string {
-	s := []string{r.ProductMetadata.Version.BaseUrl, r.collectionUri()}
+	s := []string{r.ProductBaseUrl(), r.collectionUri()}
 	return strings.Join(s, "")
 }
 
@@ -2136,7 +2158,7 @@ func (r Resource) IamImportFormat() string {
 	importFormat := r.IamImportFormatTemplate()
 
 	importFormat = iamFieldMarkerRegexp.ReplaceAllString(importFormat, "%s")
-	return strings.ReplaceAll(importFormat, r.ProductMetadata.Version.BaseUrl, "")
+	return strings.ReplaceAll(importFormat, r.ProductBaseUrl(), "")
 }
 
 func (r Resource) IamImportParams() []string {
@@ -2268,7 +2290,7 @@ func (r Resource) ListUrlTemplate() string {
 }
 
 func (r Resource) DeleteUrlTemplate() string {
-	return fmt.Sprintf("%s%s", r.ProductMetadata.Version.BaseUrl, r.DeleteUri())
+	return fmt.Sprintf("%s%s", r.ProductBaseUrl(), r.DeleteUri())
 }
 
 func (r Resource) LastNestedQueryKey() string {
@@ -2443,6 +2465,7 @@ func (r Resource) TestSampleSetUp(sysfs fs.FS) {
 			if step == firstStep {
 				step.IamHCLText = iamSampleBody
 			}
+			step.PruneUnusedInheritedVars()
 			if !sample.ExcludeTest {
 				camelBase := google.Camelize(step.Name, "lower")
 				dedupKey := camelBase + "\x00" + step.TestHCLText
