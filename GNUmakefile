@@ -161,4 +161,7 @@ check_safe_build:
 doctor:
 	./scripts/doctor
 
-.PHONY: mmv1 test clean-provider validate_environment doctor
+check:
+	./scripts/pre-gen-checks.sh
+
+.PHONY: mmv1 test clean-provider validate_environment doctor check
